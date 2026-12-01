@@ -19,3 +19,13 @@ Shows a live estimate of the time left whenever Claude Code sends work to Blende
 time left = what is left of the current frame (Blender's `Remaining:`, or worked out from samples) + frames still to go × average frame time. The number of frames comes from `-s/-e/-j/-a/-f`. With a bare `-a`, the scene's range isn't known, so only the current frame's time left is shown.
 
 Background renders (`run_in_background`) are followed until Blender prints `Blender quit`. If the log stops growing for 15 minutes, the job is marked stale.
+
+## Install
+
+In a Claude Code terminal session:
+
+```
+/plugin install blender-eta --marketplace engstromand/blender-eta
+```
+
+Answer `y` to add the marketplace, then choose a scope. The repository is private, so you need access to it and GitHub set up on your computer (for example `gh auth login`).
