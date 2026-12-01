@@ -18,6 +18,8 @@ export type BlenderJob = {
   curElapsed: number | null
   curRemaining: number | null
   curFraction: number | null
+  /** when the latest line of the current frame was read (ms) */
+  curSeenAt: number | null
   frameTimeSum: number
   frameTimeCount: number
   /** mcp: the mean duration of earlier calls of the same tool, in seconds */

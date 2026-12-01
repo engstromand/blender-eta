@@ -18,7 +18,7 @@ const LOG_DIR = '/tmp/claude-blender-eta'
 /** A background job whose log has not grown for this long is marked stale. */
 const STALE_MS = 15 * 60 * 1000
 const jobs = atom({ plugin: 'blender-eta', key: 'jobs' } as const, [], {
-  shape: 'jobs-1',
+  shape: 'jobs-2',
 })
 
 function newJob(id: string, label: string, now: number): BlenderJob {
@@ -40,6 +40,7 @@ function newJob(id: string, label: string, now: number): BlenderJob {
     curElapsed: null,
     curRemaining: null,
     curFraction: null,
+    curSeenAt: null,
     frameTimeSum: 0,
     frameTimeCount: 0,
     expected: null,
@@ -67,7 +68,7 @@ async function tail($: EngineInterface, job: BlenderJob, now: number) {
     const partial = lines.pop() ?? ''
 
     return {
-      ...applyLines(job, lines),
+      ...applyLines(job, lines, now),
       offset: size,
       partial: partial.slice(-4096),
       lastGrowthAt: now,
@@ -191,9 +192,15 @@ export const register: Register = on => {
       if (own === null) {
         // Copy Blender's output to a log the plugin tails; the model still
         // reads the same output and the command keeps its exit status.
+        const prep = `mkdir -p ${LOG_DIR} && : > ${logPath}`
         input = {
           ...e,
-          command: `mkdir -p ${LOG_DIR} && : > ${logPath} && ( ${e.command}\n) 2>&1 | tee ${logPath}; (exit \${PIPESTATUS[0]})`,
+          command: /(^|[;&|(]\s*|\n\s*)blender\s/.test(e.command)
+            ? // `blender` runs by name: a function copies its own output to the
+              // log before any pipe or redirect the command adds, streams apart
+              `${prep}; blender() { command blender "$@" > >(tee -a ${logPath}) 2> >(tee -a ${logPath} >&2); }\n${e.command}`
+            : // run through a path or a wrapper (timeout, nice): copy it all
+              `${prep} && ( ${e.command}\n) 2>&1 | tee ${logPath}; (exit \${PIPESTATUS[0]})`,
         }
       }
     } else {

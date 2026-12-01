@@ -74,7 +74,7 @@ export function clock(text: string): number | null {
 }
 
 /** Folds new lines of Blender's output into the job. */
-export function applyLines(job: BlenderJob, lines: string[]): BlenderJob {
+export function applyLines(job: BlenderJob, lines: string[], now: number): BlenderJob {
   const next = { ...job }
 
   for (const raw of lines) {
@@ -98,6 +98,7 @@ export function applyLines(job: BlenderJob, lines: string[]): BlenderJob {
         /Rendering\s+(\d+)\s*\/\s*(\d+)\s+samples/i.exec(line) ??
         /Tile\s+(\d+)\s*\/\s*(\d+)/i.exec(line)
       if (s && Number(s[2]) > 0) next.curFraction = Number(s[1]) / Number(s[2])
+      next.curSeenAt = now
       next.lastLine = line.slice(0, 160)
       continue
     }
@@ -114,6 +115,7 @@ export function applyLines(job: BlenderJob, lines: string[]): BlenderJob {
       next.curElapsed = null
       next.curRemaining = null
       next.curFraction = null
+      next.curSeenAt = null
       continue
     }
 
@@ -139,16 +141,24 @@ export function estimate(job: BlenderJob, now: number): number | null {
   }
 
   const inFrame = job.curFrame !== null
-  const curElapsed = job.curElapsed ?? 0
+  // Blender is quiet between its lines (4.x prints Remaining once, at the
+  // first sample): run the clock on from when the last line was read
+  const quiet = job.curSeenAt === null ? 0 : Math.max(0, (now - job.curSeenAt) / 1000)
+  const curElapsed = (job.curElapsed ?? 0) + quiet
   let perFrame: number | null =
     job.frameTimeCount > 0 ? job.frameTimeSum / job.frameTimeCount : null
   let curLeft: number | null = null
 
   if (inFrame) {
-    if (job.curRemaining !== null) curLeft = job.curRemaining
-    else if (job.curFraction !== null && job.curFraction > 0) {
+    if (perFrame !== null) {
+      // a finished frame is the best guide to this one
+      curLeft = Math.max(0, perFrame - curElapsed)
+    } else if (job.curFraction !== null && job.curFraction > 0.02 && job.curRemaining === null) {
       curLeft = (curElapsed * (1 - job.curFraction)) / job.curFraction
-    } else if (perFrame !== null) curLeft = Math.max(0, perFrame - curElapsed)
+    } else if (job.curRemaining !== null) {
+      curLeft = Math.max(0, job.curRemaining - quiet)
+      perFrame = (job.curElapsed ?? 0) + job.curRemaining
+    }
     if (perFrame === null && curLeft !== null) perFrame = curElapsed + curLeft
   } else if (job.framesDone > 0 && perFrame === null) {
     perFrame = elapsed / job.framesDone
