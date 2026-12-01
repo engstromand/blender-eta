@@ -1,0 +1,279 @@
+import { atom, read, update } from 'claude-code'
+import type { EngineInterface, Register } from 'claude-code'
+
+import type { BlenderJob } from '../types'
+import {
+  applyLines,
+  bar,
+  estimate,
+  existingLog,
+  frameCount,
+  isBlenderWork,
+  progress,
+  summary,
+} from './parse'
+
+const PANE = 'blender-eta'
+const LOG_DIR = '/tmp/claude-blender-eta'
+/** A background job whose log has not grown for this long is marked stale. */
+const STALE_MS = 15 * 60 * 1000
+const jobs = atom({ plugin: 'blender-eta', key: 'jobs' } as const, [], {
+  shape: 'jobs-1',
+})
+
+function newJob(id: string, label: string, now: number): BlenderJob {
+  return {
+    id,
+    toolUseId: id,
+    label: label.slice(0, 80),
+    kind: 'cli',
+    status: 'running',
+    startedAt: now,
+    endedAt: null,
+    logPath: null,
+    offset: 0,
+    partial: '',
+    lastGrowthAt: now,
+    total: null,
+    framesDone: 0,
+    curFrame: null,
+    curElapsed: null,
+    curRemaining: null,
+    curFraction: null,
+    frameTimeSum: 0,
+    frameTimeCount: 0,
+    expected: null,
+    etaSec: null,
+    lastLine: '',
+  }
+}
+
+let isTicking = false
+let hadRunning = false
+
+/** Reads what the job's log gained since the last look. */
+async function tail($: EngineInterface, job: BlenderJob, now: number) {
+  if (job.kind !== 'cli' || job.logPath === null) return job
+  try {
+    const { size } = await $.fs.stat(job.logPath)
+    const from = size < job.offset ? 0 : job.offset
+    if (size === from) return job
+    const added = await $.fs.read(job.logPath, {
+      offset: from,
+      length: Math.min(size - from, 4 * 1024 * 1024),
+    })
+    const text = job.partial + (typeof added === 'string' ? added : '')
+    const lines = text.split(/\r\n|\r|\n/)
+    const partial = lines.pop() ?? ''
+
+    return {
+      ...applyLines(job, lines),
+      offset: size,
+      partial: partial.slice(-4096),
+      lastGrowthAt: now,
+    }
+  } catch {
+    return job // the log is not there yet
+  }
+}
+
+async function finish(
+  $: EngineInterface,
+  id: string,
+  status: 'done' | 'failed',
+) {
+  const now = await $.clock.now()
+  let ended: BlenderJob | undefined
+  await update($, jobs, list =>
+    list.map(job => {
+      if (job.id !== id) return job
+      ended = {
+        ...job,
+        status: job.status === 'running' ? status : job.status,
+        endedAt: now,
+        etaSec: 0,
+      }
+
+      return ended
+    }),
+  )
+  if (ended?.kind === 'mcp') {
+    const key = `mean:${ended.label}`
+    const held = ((await $.store.get(key)) ?? { mean: 0, n: 0 }) as {
+      mean: number
+      n: number
+    }
+    const took = (now - ended.startedAt) / 1000
+    const n = Math.min(held.n + 1, 20)
+    await $.store.set(key, { mean: held.mean + (took - held.mean) / n, n })
+  }
+  if (ended) $.ui.toast(`Blender ${ended.status}: ${summary(ended, now)}`)
+}
+
+async function tick($: EngineInterface) {
+  if (isTicking) return
+  isTicking = true
+  try {
+    const list = await read($, jobs)
+    if (!list.some(job => job.status === 'running')) {
+      if (hadRunning) $.ui.status(undefined)
+      hadRunning = false
+
+      return
+    }
+    const now = await $.clock.now()
+    const fresh = new Map<string, BlenderJob>()
+    for (const job of list) {
+      if (job.status !== 'running') continue
+      let next = await tail($, job, now)
+      if (next.status === 'running' && now - next.lastGrowthAt > STALE_MS) {
+        next = { ...next, status: 'stale', endedAt: now }
+      }
+      if (next.status !== 'running' && next.endedAt === null) {
+        next = { ...next, endedAt: now }
+      }
+      next = { ...next, etaSec: next.status === 'running' ? estimate(next, now) : 0 }
+      fresh.set(job.id, next)
+      if (next.status !== 'running') {
+        $.ui.toast(`Blender ${next.status}: ${summary(next, now)}`)
+      }
+    }
+    await update($, jobs, current =>
+      current.map(job => {
+        const next = fresh.get(job.id)
+        // a finish recorded meanwhile by tool.call wins over this tick
+        return next && job.status === 'running' ? next : job
+      }),
+    )
+    const running = [...fresh.values()].filter(job => job.status === 'running')
+    const shown = running[running.length - 1]
+    hadRunning = shown !== undefined
+    $.ui.status(
+      shown
+        ? `Blender${running.length > 1 ? ` (${running.length})` : ''}: ${summary(shown, now)}`
+        : undefined,
+    )
+  } finally {
+    isTicking = false
+  }
+}
+
+export const register: Register = on => {
+  on('session.start', async ($, e, next) => {
+    await $.command.register({
+      name: 'blender-eta',
+      description: 'Show the Blender jobs pane with time left',
+    })
+    $.clock.every(1000, () => void tick($))
+
+    return next(e)
+  })
+
+  on('command.run', { command: 'blender-eta' }, async $ => {
+    await $.ui.open({ id: PANE, title: 'Blender' })
+
+    return { text: 'Blender pane opened.' }
+  })
+
+  on('tool.call', async ($, e, next) => {
+    const isMcp = e.tool.startsWith('mcp__') && /blender/i.test(e.tool)
+    const isCli = e.tool === 'Bash' && isBlenderWork(e.command)
+    if (!isMcp && !isCli) return next(e)
+
+    const now = await $.clock.now()
+    let job = newJob(e.tool_use_id, isCli && e.tool === 'Bash' ? e.command : e.tool, now)
+    let input = e
+
+    if (e.tool === 'Bash' && isCli) {
+      const own = existingLog(e.command)
+      const logPath = own ?? `${LOG_DIR}/${e.tool_use_id.replace(/[^\w-]/g, '')}.log`
+      job = { ...job, logPath, total: frameCount(e.command) }
+      if (own === null) {
+        // Copy Blender's output to a log the plugin tails; the model still
+        // reads the same output and the command keeps its exit status.
+        input = {
+          ...e,
+          command: `mkdir -p ${LOG_DIR} && : > ${logPath} && ( ${e.command}\n) 2>&1 | tee ${logPath}; (exit \${PIPESTATUS[0]})`,
+        }
+      }
+    } else {
+      const held = (await $.store.get(`mean:${e.tool}`)) as { mean: number } | undefined
+      job = { ...job, kind: 'mcp', expected: held?.mean ?? null }
+    }
+
+    await update($, jobs, list => [...list, job].slice(-20))
+    void $.ui.open({ id: PANE, title: 'Blender' })
+    void tick($)
+
+    const ran = await next(input)
+    const isBackground = e.tool === 'Bash' && e.run_in_background === true
+    if (ran.deny !== undefined) {
+      await update($, jobs, list => list.filter(one => one.id !== job.id))
+    } else if (!isBackground) {
+      // read the last of the log before marking the job done
+      const last = await tail($, (await read($, jobs)).find(one => one.id === job.id) ?? job, await $.clock.now())
+      await update($, jobs, list => list.map(one => (one.id === job.id ? { ...last, status: one.status } : one)))
+      await finish($, job.id, ran.isError === true ? 'failed' : 'done')
+    }
+
+    return ran
+  }).catch(($, e, next) =>
+    // never let a fault here stop the tool: run it as it was asked
+    next(e),
+  )
+
+  on('ui.render', { component: 'ToolUse' }, async ($, e, next) => {
+    const list = await read($, jobs)
+    const job = list.find(one => one.toolUseId === e.props.tool_use_id)
+    if (!job) return next(e)
+
+    const { Box, Text } = $.ui.resolve(e)
+    const now = await $.clock.now()
+    const fraction = progress(job, now)
+
+    return (
+      <Box flexDirection="column">
+        {await next(e)}
+        <Text dimColor={job.status !== 'running'}>
+          {fraction !== null ? `${bar(fraction, 16)} ${Math.round(fraction * 100)}% · ` : ''}
+          {summary(job, now)}
+        </Text>
+      </Box>
+    )
+  })
+
+  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
+    const { Box, Text } = $.ui.resolve(e)
+    const list = await read($, jobs)
+    const now = await $.clock.now()
+    const width = Math.max(10, Math.min(30, (e.props.bodyColumns ?? 40) - 10))
+
+    return (
+      <Box flexDirection="column">
+        {list.length === 0 && (
+          <Text dimColor>No Blender jobs yet. They show here when Claude runs Blender.</Text>
+        )}
+        {[...list].reverse().map(job => {
+          const fraction = progress(job, now)
+
+          return (
+            <Box flexDirection="column" marginBottom={1}>
+              <Text bold={job.status === 'running'} dimColor={job.status !== 'running'}>
+                {job.status === 'running' ? '▶' : job.status === 'done' ? '✓' : '✗'} {job.label}
+              </Text>
+              {fraction !== null && (
+                <Text>
+                  {bar(fraction, width)} {Math.round(fraction * 100)}%
+                </Text>
+              )}
+              <Text>{summary(job, now)}</Text>
+              {job.lastLine !== '' && job.status === 'running' && (
+                <Text dimColor>{job.lastLine}</Text>
+              )}
+            </Box>
+          )
+        })}
+      </Box>
+    )
+  })
+}

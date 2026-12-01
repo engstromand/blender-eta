@@ -1,0 +1,31 @@
+# blender-eta
+
+Shows a live estimate of the time left whenever Claude Code sends work to Blender.
+
+## What it watches
+
+- **Blender CLI** (`blender -b scene.blend -s 1 -e 250 -a`, `-f 1,5,10..20`, `--python …`): the Bash command is wrapped so Blender's output is also written to `/tmp/claude-blender-eta/<call>.log`. The exit code and the output Claude reads stay the same. If the command already writes to a log (`> render.log`, `| tee render.log`), that file is read instead. The log is read once a second, and the plugin parses Blender's own `Fra:… | Time:… | Remaining:… | Sample n/N` lines (Cycles), `Rendering n / N samples` (EEVEE) and the per-frame `Time: … (Saving …)` lines.
+- **Blender MCP tools** (any `mcp__*blender*` tool): their output can't be followed, so the estimate is based on the average time earlier calls of the same tool took. It is kept across sessions.
+
+## Where it shows
+
+- The **status line**: `Blender: frame 12/250 · ~3m 20s left · 41s elapsed`
+- A line under the **tool call's row**, with a progress bar
+- A **Blender pane** that lists recent jobs. It opens by itself when a job starts. Reopen it with `/blender-eta`.
+- A **toast** when a job finishes
+
+## How the estimate works
+
+time left = what is left of the current frame (Blender's `Remaining:`, or worked out from samples) + frames still to go × average frame time. The number of frames comes from `-s/-e/-j/-a/-f`. With a bare `-a`, the scene's range isn't known, so only the current frame's time left is shown.
+
+Background renders (`run_in_background`) are followed until Blender prints `Blender quit`. If the log stops growing for 15 minutes, the job is marked stale.
+
+## Install
+
+In a Claude Code terminal session:
+
+```
+/plugin install blender-eta --marketplace engstromand/blender-eta
+```
+
+Answer `y` to add the marketplace, then choose a scope. The repository is private, so you need access to it and GitHub set up on your computer (for example `gh auth login`).

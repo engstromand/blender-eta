@@ -1,0 +1,220 @@
+import type { BlenderJob } from '../types'
+
+const BLENDER = /(^|[\s;&|(`/])blender(\.exe)?(?=\s|$)/
+const WORKFLAGS = /\s(-b|--background|-a|--render-anim|-f|--render-frame|-P|--python|--python-expr)(\s|$)/
+
+/** Whether a shell command runs Blender to do work (not `blender --version`). */
+export function isBlenderWork(command: string): boolean {
+  return BLENDER.test(command) && WORKFLAGS.test(` ${command} `)
+}
+
+/** A log file the command already writes Blender's output to, if any. */
+export function existingLog(command: string): string | null {
+  const m =
+    /\btee\s+(?:-a\s+)?(['"]?)([^\s;&|'"]+)\1/.exec(command) ??
+    /(?:^|[^0-9&])>>?\s*(['"]?)([^\s;&|'"]+\.(?:log|txt|out))\1/.exec(command)
+
+  return m?.[2] ?? null
+}
+
+function frameList(spec: string): number | null {
+  let n = 0
+  for (const part of spec.split(',')) {
+    const r = /^(\d+)\.\.(\d+)$/.exec(part)
+    if (r) n += Math.max(0, Number(r[2]) - Number(r[1]) + 1)
+    else if (/^[+-]?\d+$/.test(part)) n += 1
+    else return null
+  }
+
+  return n || null
+}
+
+/**
+ * How many frames the command renders, read from Blender's own arguments.
+ * Null when it cannot be told (e.g. `-a` with the scene's own range).
+ */
+export function frameCount(command: string): number | null {
+  const argv = command.split(/\s+/)
+  let start: number | null = null
+  let end: number | null = null
+  let step = 1
+  let total: number | null = null
+  let hasAny = false
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const a = argv[i] ?? ''
+    const v = argv[i + 1] ?? ''
+    if (a === '-s' || a === '--frame-start') start = Number(v)
+    else if (a === '-e' || a === '--frame-end') end = Number(v)
+    else if (a === '-j' || a === '--frame-jump') step = Math.max(1, Number(v) || 1)
+    else if (a === '-f' || a === '--render-frame') {
+      const n = frameList(v)
+      hasAny = true
+      if (n === null) return null
+      total = (total ?? 0) + n
+    } else if (a === '-a' || a === '--render-anim') {
+      hasAny = true
+      if (start !== null && end !== null && end >= start) {
+        total = (total ?? 0) + Math.floor((end - start) / step) + 1
+      } else {
+        return null
+      }
+    }
+  }
+
+  return hasAny ? total : null
+}
+
+/** `01:02.50` or `1:01:02.50` to seconds. */
+export function clock(text: string): number | null {
+  const parts = text.trim().split(':').map(Number)
+  if (parts.some(Number.isNaN) || parts.length < 2) return null
+
+  return parts.reduce((sum, p) => sum * 60 + p, 0)
+}
+
+/** Folds new lines of Blender's output into the job. */
+export function applyLines(job: BlenderJob, lines: string[]): BlenderJob {
+  const next = { ...job }
+
+  for (const raw of lines) {
+    const line = raw.trim()
+    if (line === '') continue
+
+    const fra = /^Fra:\s*(-?\d+)/.exec(line)
+    if (fra) {
+      const frame = Number(fra[1])
+      if (frame !== next.curFrame) {
+        next.curFrame = frame
+        next.curRemaining = null
+        next.curFraction = null
+      }
+      const t = /\|\s*Time:\s*([\d:.]+)/.exec(line)
+      if (t?.[1]) next.curElapsed = clock(t[1])
+      const rem = /\|\s*Remaining:\s*([\d:.]+)/.exec(line)
+      if (rem?.[1]) next.curRemaining = clock(rem[1])
+      const s =
+        /Sample\s+(\d+)\s*\/\s*(\d+)/i.exec(line) ??
+        /Rendering\s+(\d+)\s*\/\s*(\d+)\s+samples/i.exec(line) ??
+        /Tile\s+(\d+)\s*\/\s*(\d+)/i.exec(line)
+      if (s && Number(s[2]) > 0) next.curFraction = Number(s[1]) / Number(s[2])
+      next.lastLine = line.slice(0, 160)
+      continue
+    }
+
+    const done = /^Time:\s*([\d:.]+)\s*\(Saving/.exec(line)
+    if (done) {
+      const sec = clock(done[1] ?? '')
+      next.framesDone += 1
+      if (sec !== null) {
+        next.frameTimeSum += sec
+        next.frameTimeCount += 1
+      }
+      next.curFrame = null
+      next.curElapsed = null
+      next.curRemaining = null
+      next.curFraction = null
+      continue
+    }
+
+    if (/^Blender quit\b/.test(line)) {
+      next.status = next.status === 'failed' ? 'failed' : 'done'
+      continue
+    }
+
+    if (/^(Error|Unable to open|Warning: Unable to open)\b/i.test(line)) {
+      next.lastLine = line.slice(0, 160)
+    }
+  }
+
+  return next
+}
+
+/** Seconds left for the job, or null when it cannot be estimated yet. */
+export function estimate(job: BlenderJob, now: number): number | null {
+  const elapsed = (now - job.startedAt) / 1000
+
+  if (job.kind === 'mcp') {
+    return job.expected === null ? null : Math.max(0, job.expected - elapsed)
+  }
+
+  const inFrame = job.curFrame !== null
+  const curElapsed = job.curElapsed ?? 0
+  let perFrame: number | null =
+    job.frameTimeCount > 0 ? job.frameTimeSum / job.frameTimeCount : null
+  let curLeft: number | null = null
+
+  if (inFrame) {
+    if (job.curRemaining !== null) curLeft = job.curRemaining
+    else if (job.curFraction !== null && job.curFraction > 0) {
+      curLeft = (curElapsed * (1 - job.curFraction)) / job.curFraction
+    } else if (perFrame !== null) curLeft = Math.max(0, perFrame - curElapsed)
+    if (perFrame === null && curLeft !== null) perFrame = curElapsed + curLeft
+  } else if (job.framesDone > 0 && perFrame === null) {
+    perFrame = elapsed / job.framesDone
+  }
+
+  if (job.total === null) return inFrame ? curLeft : null
+  const after = Math.max(0, job.total - job.framesDone - (inFrame ? 1 : 0))
+  if (perFrame === null) return null
+
+  return (curLeft ?? 0) + after * perFrame
+}
+
+export function duration(sec: number): string {
+  const s = Math.max(0, Math.round(sec))
+  const h = Math.floor(s / 3600)
+  const m = Math.floor((s % 3600) / 60)
+  const r = s % 60
+  if (h > 0) return `${h}h ${String(m).padStart(2, '0')}m`
+  if (m > 0) return `${m}m ${String(r).padStart(2, '0')}s`
+
+  return `${r}s`
+}
+
+/** The fraction done, 0..1, or null when unknown. */
+export function progress(job: BlenderJob, now: number): number | null {
+  if (job.status === 'done') return 1
+  if (job.kind === 'cli' && job.total) {
+    return Math.min(1, (job.framesDone + (job.curFraction ?? 0)) / job.total)
+  }
+  if (job.kind === 'cli' && job.curFraction !== null) return job.curFraction
+  if (job.etaSec !== null) {
+    const elapsed = (now - job.startedAt) / 1000
+
+    return Math.min(0.99, elapsed / (elapsed + job.etaSec))
+  }
+
+  return null
+}
+
+export function bar(fraction: number, width = 20): string {
+  const filled = Math.round(fraction * width)
+
+  return '█'.repeat(filled) + '░'.repeat(width - filled)
+}
+
+/** One line for the status line, the tool row and the pane. */
+export function summary(job: BlenderJob, now: number): string {
+  const frames =
+    job.kind === 'cli'
+      ? job.total
+        ? `frame ${Math.min(job.total, job.framesDone + (job.curFrame !== null ? 1 : 0))}/${job.total}`
+        : job.curFrame !== null
+          ? `frame ${job.curFrame}${job.framesDone ? ` (${job.framesDone} done)` : ''}`
+          : job.framesDone
+            ? `${job.framesDone} frames done`
+            : 'starting'
+      : 'running'
+  if (job.status !== 'running') {
+    const took = duration(((job.endedAt ?? now) - job.startedAt) / 1000)
+
+    return `${job.status} in ${took}${job.kind === 'cli' && job.framesDone ? ` · ${job.framesDone} frames` : ''}`
+  }
+  const left =
+    job.etaSec === null
+      ? 'estimating…'
+      : `~${duration(job.etaSec)} left${job.kind === 'cli' && job.total === null && job.curFrame !== null ? ' (this frame)' : ''}`
+
+  return `${frames} · ${left} · ${duration((now - job.startedAt) / 1000)} elapsed`
+}
