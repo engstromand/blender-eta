@@ -34,7 +34,20 @@ function frameList(spec: string): number | null {
  * Null when it cannot be told (e.g. `-a` with the scene's own range).
  */
 export function frameCount(command: string): number | null {
-  const argv = command.split(/\s+/)
+  // Blender's own arguments only: from the `blender` word to the next
+  // `|`, `;`, `&&` or `||`, so `rm -f` or `head -5` around it is not read
+  const words = command.split(/\s+/)
+  const at = words.findIndex(w => /(^|\/)blender(\.exe)?$/.test(w))
+  if (at === -1) return null
+  const argv: string[] = []
+  for (const w of words.slice(at + 1)) {
+    if (/^(\||\|\||&&|&|;)$/.test(w)) break
+    if (/;$/.test(w)) {
+      argv.push(w.slice(0, -1))
+      break
+    }
+    argv.push(w)
+  }
   let start: number | null = null
   let end: number | null = null
   let step = 1

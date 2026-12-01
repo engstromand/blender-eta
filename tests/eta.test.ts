@@ -34,6 +34,11 @@ test('reads the frame range from the arguments', async () => {
   expect(frameCount('blender -b a.blend -s 1 -e 100 -j 10 -a')).toBe(10)
   expect(frameCount('blender -b a.blend -f 1,5,10..12')).toBe(5)
   expect(frameCount('blender -b a.blend -a')).toBe(null)
+  // only Blender's own arguments count, not `rm -f` or `tail -3` around it
+  expect(
+    frameCount('cd /x && rm -f ./*.png && blender -b --python-expr "import bpy" -o ./r_#### -s 1 -e 10 -a | tail -3; echo done'),
+  ).toBe(10)
+  expect(frameCount('blender -b a.blend -s 1 -e 4 -a; ls -f /tmp')).toBe(4)
   expect(existingLog('blender -b a.blend -a > render.log 2>&1')).toBe('render.log')
 })
 

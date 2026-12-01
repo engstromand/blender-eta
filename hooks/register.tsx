@@ -51,6 +51,23 @@ function newJob(id: string, label: string, now: number): BlenderJob {
 
 /** When the tick under way started, or 0: one at a time, and none left stuck */
 let tickStartedAt = 0
+/** The `debugLog` option: write what is shown, tick by tick, beside the log */
+let debugLog = false
+const shown = new Map<string, string[]>()
+
+/** Adds what the job shows now to its debug log, when the option is on. */
+async function record($: EngineInterface, job: BlenderJob, now: number) {
+  if (!debugLog) return
+  const rows = shown.get(job.id) ?? ['seconds\tetaSec\tstatus\tshown']
+  const eta = job.etaSec === null ? '' : job.etaSec.toFixed(1)
+  rows.push(`${((now - job.startedAt) / 1000).toFixed(1)}\t${eta}\t${job.status}\t${summary(job, now)}`)
+  shown.set(job.id, rows.slice(-5000))
+  try {
+    await $.fs.write(`${LOG_DIR}/${job.id.replace(/[^\w-]/g, '')}.eta.tsv`, `${rows.join('\n')}\n`)
+  } catch {
+    // a debug log that cannot be written changes nothing else
+  }
+}
 let hadRunning = false
 
 /** Reads what the job's log gained since the last look. */
@@ -109,7 +126,10 @@ async function finish(
     const n = Math.min(held.n + 1, 20)
     await $.store.set(key, { mean: held.mean + (took - held.mean) / n, n })
   }
-  if (ended) $.ui.toast(`Blender ${ended.status}: ${summary(ended, now)}`)
+  if (ended) {
+    $.ui.toast(`Blender ${ended.status}: ${summary(ended, now)}`)
+    await record($, ended, now)
+  }
 }
 
 async function tick($: EngineInterface) {
@@ -137,6 +157,7 @@ async function tick($: EngineInterface) {
       }
       next = { ...next, etaSec: next.status === 'running' ? estimate(next, now) : 0 }
       fresh.set(job.id, next)
+      await record($, next, now)
       if (next.status !== 'running') {
         $.ui.toast(`Blender ${next.status}: ${summary(next, now)}`)
       }
@@ -161,7 +182,9 @@ async function tick($: EngineInterface) {
   }
 }
 
-export const register: Register = on => {
+export const register: Register = (on, options) => {
+  debugLog = options.debugLog === true
+
   on('session.start', async ($, e, next) => {
     await $.command.register({
       name: 'blender-eta',

@@ -2,5 +2,13 @@
   "name": "blender-eta",
   "version": "0.1.0",
   "description": "Live estimated time left for Blender jobs Claude starts (blender CLI renders and Blender MCP calls)",
-  "types": "./types/index.d.ts"
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "debugLog": {
+      "type": "boolean",
+      "title": "Debug log",
+      "description": "Write each estimate the plugin shows to /tmp/claude-blender-eta/<call>.eta.tsv",
+      "default": false
+    }
+  }
 }
