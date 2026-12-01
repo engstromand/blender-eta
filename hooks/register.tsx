@@ -49,7 +49,8 @@ function newJob(id: string, label: string, now: number): BlenderJob {
   }
 }
 
-let isTicking = false
+/** When the tick under way started, or 0: one at a time, and none left stuck */
+let tickStartedAt = 0
 let hadRunning = false
 
 /** Reads what the job's log gained since the last look. */
@@ -112,8 +113,9 @@ async function finish(
 }
 
 async function tick($: EngineInterface) {
-  if (isTicking) return
-  isTicking = true
+  const startedAt = Date.now()
+  if (tickStartedAt !== 0 && startedAt - tickStartedAt < 5000) return
+  tickStartedAt = startedAt
   try {
     const list = await read($, jobs)
     if (!list.some(job => job.status === 'running')) {
@@ -155,7 +157,7 @@ async function tick($: EngineInterface) {
         : undefined,
     )
   } finally {
-    isTicking = false
+    if (tickStartedAt === startedAt) tickStartedAt = 0
   }
 }
 
@@ -211,8 +213,11 @@ export const register: Register = on => {
     await update($, jobs, list => [...list, job].slice(-20))
     void $.ui.open({ id: PANE, title: 'Blender' })
     void tick($)
+    // tick from this call's own hook while it runs, as well as from the
+    // session's timer, so the estimate moves during a long call
+    const ticker = $.clock.every(1000, () => void tick($))
 
-    const ran = await next(input)
+    const ran = await next(input).finally(() => ticker.cancel())
     const isBackground = e.tool === 'Bash' && e.run_in_background === true
     if (ran.deny !== undefined) {
       await update($, jobs, list => list.filter(one => one.id !== job.id))
