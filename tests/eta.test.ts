@@ -84,6 +84,12 @@ test('rewrites a Blender command to tee its log, and leaves others', async ($, o
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('clock.now', () => ({ value: 1000 }))
   on('fs.stat', () => ({ value: { size: 0, kind: 'file', mtimeMs: 0, isLink: false } }))
+  on('ui.toast', () => ({ value: undefined }))
+  const removed: string[] = []
+  on('fs.remove', (_, e) => {
+    removed.push(e.path)
+    return { value: undefined }
+  })
 
   await $.tool.call({ tool: 'Bash', command: 'ls' })
   await $.tool.call({ tool: 'Bash', command: 'blender -b a.blend -s 1 -e 5 -a' })
@@ -95,4 +101,11 @@ test('rewrites a Blender command to tee its log, and leaves others', async ($, o
   await $.tool.call({ tool: 'Bash', command: 'timeout 60 blender -b a.blend -f 1' })
   expect(seen[2]).toContain('( timeout 60 blender -b a.blend -f 1\n) 2>&1 | tee /tmp/claude-blender-eta/')
   expect(seen[2]).toContain('PIPESTATUS[0]')
+
+  // each log the plugin made is deleted once its job ends; one the command
+  // writes itself is left alone
+  await $.tool.call({ tool: 'Bash', command: 'blender -b a.blend -f 1 > render.log 2>&1' })
+  expect(removed.length).toBe(2)
+  expect(removed.every(path => path.startsWith('/tmp/claude-blender-eta/') && path.endsWith('.log'))).toBe(true)
+  expect(removed.includes('render.log')).toBe(false)
 })

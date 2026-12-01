@@ -21,6 +21,24 @@ const jobs = atom({ plugin: 'blender-eta', key: 'jobs' } as const, [], {
   shape: 'jobs-2',
 })
 
+/** The log the plugin makes for a call when the command writes none itself. */
+function ownLog(id: string): string {
+  return `${LOG_DIR}/${id.replace(/[^\w-]/g, '')}.log`
+}
+
+/**
+ * Deletes the job's log once it has ended, when the plugin made it. A log the
+ * command writes itself (`> render.log`) is the person's and stays.
+ */
+async function cleanUp($: EngineInterface, job: BlenderJob) {
+  if (job.logPath === null || job.logPath !== ownLog(job.id)) return
+  try {
+    await $.fs.remove(job.logPath)
+  } catch {
+    // already gone, or not ours to remove: nothing else depends on it
+  }
+}
+
 function newJob(id: string, label: string, now: number): BlenderJob {
   return {
     id,
@@ -129,6 +147,7 @@ async function finish(
   if (ended) {
     $.ui.toast(`Blender ${ended.status}: ${summary(ended, now)}`)
     await record($, ended, now)
+    await cleanUp($, ended)
   }
 }
 
@@ -160,6 +179,7 @@ async function tick($: EngineInterface) {
       await record($, next, now)
       if (next.status !== 'running') {
         $.ui.toast(`Blender ${next.status}: ${summary(next, now)}`)
+        await cleanUp($, next)
       }
     }
     await update($, jobs, current =>
@@ -212,7 +232,7 @@ export const register: Register = (on, options) => {
 
     if (e.tool === 'Bash' && isCli) {
       const own = existingLog(e.command)
-      const logPath = own ?? `${LOG_DIR}/${e.tool_use_id.replace(/[^\w-]/g, '')}.log`
+      const logPath = own ?? ownLog(e.tool_use_id)
       job = { ...job, logPath, total: frameCount(e.command) }
       if (own === null) {
         // Copy Blender's output to a log the plugin tails; the model still
