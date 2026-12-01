@@ -39,6 +39,11 @@ test('reads the frame range from the arguments', async () => {
     frameCount('cd /x && rm -f ./*.png && blender -b --python-expr "import bpy" -o ./r_#### -s 1 -e 10 -a | tail -3; echo done'),
   ).toBe(10)
   expect(frameCount('blender -b a.blend -s 1 -e 4 -a; ls -f /tmp')).toBe(4)
+  // a `;` inside a quoted --python-expr does not end Blender's arguments
+  expect(
+    frameCount(`S=/x; cd $S && rm -f ./*.png && blender -b -E CYCLES --python-expr "import bpy; s=bpy.context.scene; s.cycles.samples=300" -o ./real_#### -s 1 -e 10 -a | tail -3; echo "exit=\${PIPESTATUS[0]}"`),
+  ).toBe(10)
+  expect(frameCount("blender -b a.blend --python-expr 'x=1; y=2' -f 3")).toBe(1)
   expect(existingLog('blender -b a.blend -a > render.log 2>&1')).toBe('render.log')
 })
 

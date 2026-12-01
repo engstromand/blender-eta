@@ -30,22 +30,69 @@ function frameList(spec: string): number | null {
 }
 
 /**
- * How many frames the command renders, read from Blender's own arguments.
- * Null when it cannot be told (e.g. `-a` with the scene's own range).
+ * Splits a shell command into words, as the shell does for quoting: text in
+ * '…' or "…" stays in one word, and an unquoted `|`, `||`, `&&`, `&`, `;` or
+ * newline is a word of its own.
+ */
+export function shellWords(command: string): string[] {
+  const words: string[] = []
+  let word = ''
+  let hasWord = false
+  let quote: '"' | "'" | null = null
+  const end = () => {
+    if (hasWord) words.push(word)
+    word = ''
+    hasWord = false
+  }
+
+  for (let i = 0; i < command.length; i += 1) {
+    const c = command[i] ?? ''
+    if (quote !== null) {
+      if (c === quote) quote = null
+      else if (c === '\\' && quote === '"' && i + 1 < command.length) word += command[++i]
+      else word += c
+      continue
+    }
+    if (c === '"' || c === "'") {
+      quote = c
+      hasWord = true
+    } else if (c === '\\' && i + 1 < command.length) {
+      word += command[++i]
+      hasWord = true
+    } else if (c === ' ' || c === '\t') {
+      end()
+    } else if (c === '\n' || c === ';' || c === '|' || c === '&') {
+      end()
+      const two = command.slice(i, i + 2)
+      if (two === '||' || two === '&&') {
+        words.push(two)
+        i += 1
+      } else {
+        words.push(c === '\n' ? ';' : c)
+      }
+    } else {
+      word += c
+      hasWord = true
+    }
+  }
+  end()
+
+  return words
+}
+
+/**
+ * How many frames the command renders, read from Blender's own arguments:
+ * the words after `blender`, up to the next `|`, `;`, `&&` or `||` outside
+ * quotes, so `rm -f` or `tail -3` around it is not read. Null when it cannot
+ * be told (e.g. `-a` with the scene's own range).
  */
 export function frameCount(command: string): number | null {
-  // Blender's own arguments only: from the `blender` word to the next
-  // `|`, `;`, `&&` or `||`, so `rm -f` or `head -5` around it is not read
-  const words = command.split(/\s+/)
+  const words = shellWords(command)
   const at = words.findIndex(w => /(^|\/)blender(\.exe)?$/.test(w))
   if (at === -1) return null
   const argv: string[] = []
   for (const w of words.slice(at + 1)) {
     if (/^(\||\|\||&&|&|;)$/.test(w)) break
-    if (/;$/.test(w)) {
-      argv.push(w.slice(0, -1))
-      break
-    }
     argv.push(w)
   }
   let start: number | null = null
