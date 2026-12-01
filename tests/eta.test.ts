@@ -48,6 +48,8 @@ test('reads the frame range from the arguments', async () => {
 })
 
 test('estimates from Cycles output, and counts down between lines', async () => {
+  // before Blender's first progress line: no frame number yet
+  expect(summary(job(10), 500)).toBe('starting · estimating… · 1s elapsed')
   // Blender 4.x prints Remaining once, at the first sample, read at 1 s
   let j = applyLines(job(10), [
     'Fra:1 Mem:19M | Time:00:00.05 | Remaining:00:12.00 | Mem:10M, Peak:10M | Scene, ViewLayer | Sample 1/300',

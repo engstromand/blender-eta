@@ -268,7 +268,9 @@ export function bar(fraction: number, width = 20): string {
 export function summary(job: BlenderJob, now: number): string {
   const frames =
     job.kind === 'cli'
-      ? job.total
+      ? job.framesDone === 0 && job.curFrame === null
+        ? 'starting'
+        : job.total
         ? `frame ${Math.min(job.total, job.framesDone + (job.curFrame !== null ? 1 : 0))}/${job.total}`
         : job.curFrame !== null
           ? `frame ${job.curFrame}${job.framesDone ? ` (${job.framesDone} done)` : ''}`
