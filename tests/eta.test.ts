@@ -133,7 +133,7 @@ test('rewrites a Blender command to tee its log, and leaves others', async ($, o
   expect((seen[1] ?? '').endsWith('\nblender -b a.blend -s 1 -e 5 -a')).toBe(true)
 
   await $.tool.call({ tool: 'Bash', command: 'timeout 60 blender -b a.blend -f 1' })
-  expect(seen[2]).toContain('( timeout 60 blender -b a.blend -f 1\n) 2>&1 | tee /tmp/claude-blender-eta/')
+  expect(seen[2]).toContain('( timeout 60 blender -b a.blend -f 1\n) 2>&1 | tee -a /tmp/claude-blender-eta/')
   expect(seen[2]).toContain('PIPESTATUS[0]')
 
   // each log the plugin made is deleted once its job ends; one the command
@@ -146,7 +146,8 @@ test('rewrites a Blender command to tee its log, and leaves others', async ($, o
   // a script that calls Blender is read, and wrapped whole with its exit noted
   await $.tool.call({ tool: 'Bash', command: './bake.sh 2>&1 | grep BAKED' })
   await $.tool.call({ tool: 'Bash', command: './other.sh' })
-  expect(seen[4]).toContain('( ./bake.sh 2>&1 | grep BAKED\n) 2>&1 | tee /tmp/claude-blender-eta/')
+  expect(seen[4]).toContain('( ./bake.sh 2>&1 | grep BAKED\n) 2>&1 | tee -a /tmp/claude-blender-eta/')
+  expect(seen[4]).toContain('export BLENDER_ETA_LOG=/tmp/claude-blender-eta/')
   expect(seen[4]).toContain('echo "BLENDER_ETA_EXIT $BLENDER_ETA_RC" >>')
   expect(seen[5]).toBe('./other.sh')
 })

@@ -273,7 +273,9 @@ export const register: Register = (on, options) => {
       if (own === null) {
         // Copy Blender's output to a log the plugin tails; the model still
         // reads the same output and the command keeps its exit status.
-        const prep = `mkdir -p ${LOG_DIR} && : > ${logPath}`
+        // BLENDER_ETA_LOG names the log, so a script can append its progress
+        // lines to it directly, past any grep or pipe that would hold them
+        const prep = `mkdir -p ${LOG_DIR} && : > ${logPath} && export BLENDER_ETA_LOG=${logPath}`
         input = {
           ...e,
           command: !isScript && /(^|[;&|(]\s*|\n\s*)blender\s/.test(e.command)
@@ -283,7 +285,7 @@ export const register: Register = (on, options) => {
             : // run through a path, a wrapper (timeout, nice) or a script: copy
               // it all, then note its exit status in the log alone, so a
               // background run is seen to end even if it never says so
-              `${prep} && ( ${e.command}\n) 2>&1 | tee ${logPath}; BLENDER_ETA_RC=\${PIPESTATUS[0]}; echo "BLENDER_ETA_EXIT $BLENDER_ETA_RC" >> ${logPath}; (exit $BLENDER_ETA_RC)`,
+              `${prep} && ( ${e.command}\n) 2>&1 | tee -a ${logPath}; BLENDER_ETA_RC=\${PIPESTATUS[0]}; echo "BLENDER_ETA_EXIT $BLENDER_ETA_RC" >> ${logPath}; (exit $BLENDER_ETA_RC)`,
         }
       }
     } else {
