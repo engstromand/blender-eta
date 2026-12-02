@@ -5,6 +5,8 @@ import {
   applyLines,
   estimate,
   existingLog,
+  mentionsBlender,
+  scriptPaths,
   frameCount,
   isBlenderWork,
   summary,
@@ -19,6 +21,7 @@ function job(total: number | null): BlenderJob {
     lastGrowthAt: 0, total, framesDone: 0, curFrame: null, curElapsed: null,
     curRemaining: null, curFraction: null, curSeenAt: null, frameTimeSum: 0, frameTimeCount: 0,
     expected: null, etaSec: null, lastLine: '',
+    isScript: false, usesMarkers: false, markerAt: null, unitLabel: null,
   }
 }
 
@@ -75,6 +78,30 @@ test('estimates from EEVEE sample counts', async () => {
   expect(estimate(j, 3000)).toBe(9 + 1 * 12)
 })
 
+test('notices Blender by any case or path, and in scripts', async () => {
+  expect(isBlenderWork('/Applications/Blender.app/Contents/MacOS/Blender -b x.blend -a')).toBe(true)
+  expect(isBlenderWork('Blender --background x.blend --python bake.py')).toBe(true)
+  expect(scriptPaths('cd /x && ./bake.sh --rooms all 2>&1 | grep BAKED')).toEqual(['./bake.sh'])
+  expect(scriptPaths('bash tools/bake.sh; ls')).toEqual(['tools/bake.sh'])
+  expect(mentionsBlender('BL="/Applications/Blender.app/Contents/MacOS/Blender"\n"$BL" -b')).toBe(true)
+  expect(mentionsBlender('echo hello\nls -la\n')).toBe(false)
+})
+
+test('a bake script reports its own steps; a bake line\'s odd time is dropped', async () => {
+  let j: BlenderJob = { ...job(null), isScript: true }
+  j = applyLines(j, ['Fra:1 Mem:65M | Time:498952:22:24.52 | Mem:0M | Scene | Initializing'], 1000)
+  expect(j.curElapsed).toBe(null)
+  // Blender quitting after one room does not end a script
+  j = applyLines(j, ['BAKED 1:1 in 1200s', 'BLENDER_ETA 1/12 room 1:1', 'Blender quit'], 1_200_000)
+  expect(j.status).toBe('running')
+  expect(j.total).toBe(12)
+  // 1200 s a room, 11 to go, 600 s into the second
+  expect(round(estimate(j, 1_800_000))).toBe(11 * 1200 - 600)
+  expect(summary({ ...j, etaSec: 12600 }, 1_800_000)).toBe('1/12 done (last: room 1:1) · ~3h 30m left · 30m 00s elapsed')
+  j = applyLines(j, ['BLENDER_ETA_EXIT 0'], 2_000_000)
+  expect(j.status).toBe('done')
+})
+
 test('rewrites a Blender command to tee its log, and leaves others', async ($, on) => {
   const seen: string[] = []
   on('tool.call', (_, e) => {
@@ -84,6 +111,10 @@ test('rewrites a Blender command to tee its log, and leaves others', async ($, o
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('clock.now', () => ({ value: 1000 }))
   on('fs.stat', () => ({ value: { size: 0, kind: 'file', mtimeMs: 0, isLink: false } }))
+  on('ui.status', () => ({ value: undefined }))
+  on('fs.read', (_, e) => ({
+    value: e.path.endsWith('bake.sh') ? 'B=/Applications/Blender.app/Contents/MacOS/Blender\n"$B" -b -P bake.py\n' : 'echo hi\n',
+  }))
   on('ui.toast', () => ({ value: undefined }))
   const removed: string[] = []
   on('fs.remove', (_, e) => {
@@ -108,4 +139,11 @@ test('rewrites a Blender command to tee its log, and leaves others', async ($, o
   expect(removed.length).toBe(2)
   expect(removed.every(path => path.startsWith('/tmp/claude-blender-eta/') && path.endsWith('.log'))).toBe(true)
   expect(removed.includes('render.log')).toBe(false)
+
+  // a script that calls Blender is read, and wrapped whole with its exit noted
+  await $.tool.call({ tool: 'Bash', command: './bake.sh 2>&1 | grep BAKED' })
+  await $.tool.call({ tool: 'Bash', command: './other.sh' })
+  expect(seen[4]).toContain('( ./bake.sh 2>&1 | grep BAKED\n) 2>&1 | tee /tmp/claude-blender-eta/')
+  expect(seen[4]).toContain('echo "BLENDER_ETA_EXIT $BLENDER_ETA_RC" >>')
+  expect(seen[5]).toBe('./other.sh')
 })

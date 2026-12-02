@@ -9,6 +9,8 @@ import {
   existingLog,
   frameCount,
   isBlenderWork,
+  mentionsBlender,
+  scriptPaths,
   progress,
   summary,
 } from './parse'
@@ -17,8 +19,36 @@ const PANE = 'blender-eta'
 const LOG_DIR = '/tmp/claude-blender-eta'
 /** A background job whose log has not grown for this long is marked stale. */
 const STALE_MS = 15 * 60 * 1000
+/** A script (a bake) may print nothing for a long step: wait this long */
+const SCRIPT_STALE_MS = 6 * 60 * 60 * 1000
+
+/** How long a job may go quiet before it is marked stale. */
+function staleAfter(job: BlenderJob): number {
+  if (job.usesMarkers && job.markerAt !== null && job.framesDone > 0) {
+    // three of its own steps, and never less than the usual wait
+    const perStep = (job.markerAt - job.startedAt) / job.framesDone
+
+    return Math.max(STALE_MS, 3 * perStep)
+  }
+
+  return job.isScript ? SCRIPT_STALE_MS : STALE_MS
+}
+
+/** Whether a script the command runs calls Blender; read from its first 64 KiB. */
+async function runsBlenderScript($: EngineInterface, command: string): Promise<boolean> {
+  for (const path of scriptPaths(command)) {
+    try {
+      const text = await $.fs.read(path, { offset: 0, length: 65536 })
+      if (typeof text === 'string' && mentionsBlender(text)) return true
+    } catch {
+      // not a file here (a path relative to a `cd` in the command): skip it
+    }
+  }
+
+  return false
+}
 const jobs = atom({ plugin: 'blender-eta', key: 'jobs' } as const, [], {
-  shape: 'jobs-2',
+  shape: 'jobs-3',
 })
 
 /** The log the plugin makes for a call when the command writes none itself. */
@@ -64,6 +94,10 @@ function newJob(id: string, label: string, now: number): BlenderJob {
     expected: null,
     etaSec: null,
     lastLine: '',
+    isScript: false,
+    usesMarkers: false,
+    markerAt: null,
+    unitLabel: null,
   }
 }
 
@@ -168,7 +202,7 @@ async function tick($: EngineInterface) {
     for (const job of list) {
       if (job.status !== 'running') continue
       let next = await tail($, job, now)
-      if (next.status === 'running' && now - next.lastGrowthAt > STALE_MS) {
+      if (next.status === 'running' && now - next.lastGrowthAt > staleAfter(next)) {
         next = { ...next, status: 'stale', endedAt: now }
       }
       if (next.status !== 'running' && next.endedAt === null) {
@@ -223,7 +257,9 @@ export const register: Register = (on, options) => {
 
   on('tool.call', async ($, e, next) => {
     const isMcp = e.tool.startsWith('mcp__') && /blender/i.test(e.tool)
-    const isCli = e.tool === 'Bash' && isBlenderWork(e.command)
+    const isDirect = e.tool === 'Bash' && isBlenderWork(e.command)
+    const isScript = e.tool === 'Bash' && !isDirect && (await runsBlenderScript($, e.command))
+    const isCli = isDirect || isScript
     if (!isMcp && !isCli) return next(e)
 
     const now = await $.clock.now()
@@ -233,19 +269,21 @@ export const register: Register = (on, options) => {
     if (e.tool === 'Bash' && isCli) {
       const own = existingLog(e.command)
       const logPath = own ?? ownLog(e.tool_use_id)
-      job = { ...job, logPath, total: frameCount(e.command) }
+      job = { ...job, logPath, isScript, total: isScript ? null : frameCount(e.command) }
       if (own === null) {
         // Copy Blender's output to a log the plugin tails; the model still
         // reads the same output and the command keeps its exit status.
         const prep = `mkdir -p ${LOG_DIR} && : > ${logPath}`
         input = {
           ...e,
-          command: /(^|[;&|(]\s*|\n\s*)blender\s/.test(e.command)
+          command: !isScript && /(^|[;&|(]\s*|\n\s*)blender\s/.test(e.command)
             ? // `blender` runs by name: a function copies its own output to the
               // log before any pipe or redirect the command adds, streams apart
               `${prep}; blender() { command blender "$@" > >(tee -a ${logPath}) 2> >(tee -a ${logPath} >&2); }\n${e.command}`
-            : // run through a path or a wrapper (timeout, nice): copy it all
-              `${prep} && ( ${e.command}\n) 2>&1 | tee ${logPath}; (exit \${PIPESTATUS[0]})`,
+            : // run through a path, a wrapper (timeout, nice) or a script: copy
+              // it all, then note its exit status in the log alone, so a
+              // background run is seen to end even if it never says so
+              `${prep} && ( ${e.command}\n) 2>&1 | tee ${logPath}; BLENDER_ETA_RC=\${PIPESTATUS[0]}; echo "BLENDER_ETA_EXIT $BLENDER_ETA_RC" >> ${logPath}; (exit $BLENDER_ETA_RC)`,
         }
       }
     } else {

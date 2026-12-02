@@ -1,11 +1,25 @@
 import type { BlenderJob } from '../types'
 
-const BLENDER = /(^|[\s;&|(`/])blender(\.exe)?(?=\s|$)/
+// `blender`, `Blender`, `blender.exe`, `/Applications/Blender.app/Contents/MacOS/Blender`
+const BLENDER = /(^|[\s;&|(`/'"=])blender(\.exe)?(?=[\s'"]|$)/im
 const WORKFLAGS = /\s(-b|--background|-a|--render-anim|-f|--render-frame|-P|--python|--python-expr)(\s|$)/
 
 /** Whether a shell command runs Blender to do work (not `blender --version`). */
 export function isBlenderWork(command: string): boolean {
   return BLENDER.test(command) && WORKFLAGS.test(` ${command} `)
+}
+
+/** Whether a script's text calls Blender, by name or by path. */
+export function mentionsBlender(text: string): boolean {
+  return BLENDER.test(text)
+}
+
+/** The script files a command runs (`./bake.sh`, `bash bake.sh`), up to 3. */
+export function scriptPaths(command: string): string[] {
+  return shellWords(command)
+    .filter(w => /\.(sh|bash|zsh|command)$/.test(w) || (/^\.{1,2}\//.test(w) && !/\s/.test(w)))
+    .filter(w => !/(^|\/)blender(\.exe)?$/i.test(w))
+    .slice(0, 3)
 }
 
 /** A log file the command already writes Blender's output to, if any. */
@@ -88,7 +102,7 @@ export function shellWords(command: string): string[] {
  */
 export function frameCount(command: string): number | null {
   const words = shellWords(command)
-  const at = words.findIndex(w => /(^|\/)blender(\.exe)?$/.test(w))
+  const at = words.findIndex(w => /(^|\/)blender(\.exe)?$/i.test(w))
   if (at === -1) return null
   const argv: string[] = []
   for (const w of words.slice(at + 1)) {
@@ -129,8 +143,10 @@ export function frameCount(command: string): number | null {
 export function clock(text: string): number | null {
   const parts = text.trim().split(':').map(Number)
   if (parts.some(Number.isNaN) || parts.length < 2) return null
+  const sec = parts.reduce((sum, p) => sum * 60 + p, 0)
 
-  return parts.reduce((sum, p) => sum * 60 + p, 0)
+  // a bake prints `Time:498952:22:24.52`: no frame takes a week
+  return sec > 7 * 24 * 3600 ? null : sec
 }
 
 /** Folds new lines of Blender's output into the job. */
@@ -141,7 +157,37 @@ export function applyLines(job: BlenderJob, lines: string[], now: number): Blend
     const line = raw.trim()
     if (line === '') continue
 
+    // the wrapped command's own exit status, written to the log alone
+    const exit = /^BLENDER_ETA_EXIT\s+(\d+)$/.exec(line)
+    if (exit) {
+      next.status = exit[1] === '0' ? 'done' : 'failed'
+      continue
+    }
+
+    // progress a script reports itself: `BLENDER_ETA 3/12 room 2:2`
+    const marker = /^BLENDER_ETA\s+(\d+)\s*\/\s*(\d+)\s*(.*)$/.exec(line)
+    if (marker) {
+      next.usesMarkers = true
+      next.framesDone = Number(marker[1])
+      next.total = Number(marker[2]) || null
+      next.unitLabel = marker[3]?.trim() || null
+      next.markerAt = now
+      next.curFrame = null
+      next.curElapsed = null
+      next.curRemaining = null
+      next.curFraction = null
+      next.curSeenAt = null
+      next.lastLine = line.slice(0, 160)
+      if (next.total !== null && next.framesDone >= next.total && !next.isScript) next.status = 'done'
+      continue
+    }
+
     const fra = /^Fra:\s*(-?\d+)/.exec(line)
+    if (fra && next.usesMarkers) {
+      // the script's own steps count; Blender's frame lines are detail
+      next.lastLine = line.slice(0, 160)
+      continue
+    }
     if (fra) {
       const frame = Number(fra[1])
       if (frame !== next.curFrame) {
@@ -179,8 +225,14 @@ export function applyLines(job: BlenderJob, lines: string[], now: number): Blend
       continue
     }
 
-    if (/^Blender quit\b/.test(line)) {
+    // a script may run Blender many times: it ends with its own exit
+    if (/^Blender quit\b/.test(line) && !next.isScript) {
       next.status = next.status === 'failed' ? 'failed' : 'done'
+      continue
+    }
+
+    if (next.isScript && !/^(Fra:|Blender quit|Read blend|Info:|Warning:)/.test(line)) {
+      next.lastLine = line.slice(0, 160)
       continue
     }
 
@@ -198,6 +250,16 @@ export function estimate(job: BlenderJob, now: number): number | null {
 
   if (job.kind === 'mcp') {
     return job.expected === null ? null : Math.max(0, job.expected - elapsed)
+  }
+
+  if (job.usesMarkers) {
+    // steps the script reported: the mean step so far, less the time the
+    // current step has already run
+    if (job.framesDone === 0 || job.markerAt === null || job.total === null) return null
+    const perStep = (job.markerAt - job.startedAt) / 1000 / job.framesDone
+    const inStep = (now - job.markerAt) / 1000
+
+    return Math.max(0, (job.total - job.framesDone) * perStep - inStep)
   }
 
   const inFrame = job.curFrame !== null
@@ -267,7 +329,9 @@ export function bar(fraction: number, width = 20): string {
 /** One line for the status line, the tool row and the pane. */
 export function summary(job: BlenderJob, now: number): string {
   const frames =
-    job.kind === 'cli'
+    job.kind === 'cli' && job.usesMarkers
+      ? `${job.framesDone}/${job.total ?? '?'} done${job.unitLabel ? ` (last: ${job.unitLabel})` : ''}`
+      : job.kind === 'cli'
       ? job.framesDone === 0 && job.curFrame === null
         ? 'starting'
         : job.total
@@ -281,7 +345,9 @@ export function summary(job: BlenderJob, now: number): string {
   if (job.status !== 'running') {
     const took = duration(((job.endedAt ?? now) - job.startedAt) / 1000)
 
-    return `${job.status} in ${took}${job.kind === 'cli' && job.framesDone ? ` · ${job.framesDone} frames` : ''}`
+    const count = job.usesMarkers ? `${job.framesDone}/${job.total ?? '?'} steps` : `${job.framesDone} frames`
+
+    return `${job.status} in ${took}${job.kind === 'cli' && job.framesDone ? ` · ${count}` : ''}`
   }
   const left =
     job.etaSec === null

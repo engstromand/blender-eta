@@ -27,6 +27,14 @@ export type BlenderJob = {
   /** the latest estimate, seconds left, or null when unknown */
   etaSec: number | null
   lastLine: string
+  /** the command runs a script that calls Blender (`./bake.sh`) */
+  isScript: boolean
+  /** the output has carried `BLENDER_ETA <done>/<total>` lines */
+  usesMarkers: boolean
+  /** when the latest of those lines was read (ms) */
+  markerAt: number | null
+  /** the label on the latest of them (`room 2:2`) */
+  unitLabel: string | null
 }
 
 declare module 'claude-code' {
