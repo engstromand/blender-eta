@@ -30,10 +30,22 @@ Background renders (`run_in_background`) are followed until Blender prints `Blen
 
 ## Install
 
-In a Claude Code terminal session:
+In a Claude Code session:
 
 ```
-/plugin install blender-eta --marketplace engstromand/blender-eta
+/plugin marketplace add engstromand/blender-eta
 ```
 
-Answer `y` to add the marketplace, then choose a scope. The repository is private, so you need access to it and GitHub set up on your computer (for example `gh auth login`).
+```
+/plugin install blender-eta@blender-eta
+```
+
+The repository is private, so the computer needs GitHub access to it: `gh auth login` (then `gh auth setup-git`), or a token with **Contents: Read-only** on this repository. If Claude Code reads a token from `GITHUB_TOKEN` or `GH_TOKEN`, that token is the one that needs the access.
+
+## Update
+
+```bash
+claude plugin update blender-eta@blender-eta
+```
+
+Then run `/reload-plugins` in any open session. `claude plugin list` shows the version installed.
