@@ -14,12 +14,30 @@ export function mentionsBlender(text: string): boolean {
   return BLENDER.test(text)
 }
 
-/** The script files a command runs (`./bake.sh`, `bash bake.sh`), up to 3. */
+/**
+ * The script files a command runs (`./bake.sh`, `bash bake.sh`), up to 3,
+ * each taken from the folder a `cd` earlier in the command moved to.
+ */
 export function scriptPaths(command: string): string[] {
-  return shellWords(command)
-    .filter(w => /\.(sh|bash|zsh|command)$/.test(w) || (/^\.{1,2}\//.test(w) && !/\s/.test(w)))
-    .filter(w => !/(^|\/)blender(\.exe)?$/i.test(w))
-    .slice(0, 3)
+  const words = shellWords(command)
+  const found: string[] = []
+  let base = ''
+  for (let i = 0; i < words.length && found.length < 3; i += 1) {
+    const w = words[i] ?? ''
+    if (w === 'cd' && i + 1 < words.length) {
+      const dir = (words[i + 1] ?? '').replace(/\/+$/, '')
+      if (!/^[;&|]/.test(dir) && !dir.includes('$') && !dir.startsWith('~')) {
+        base = dir.startsWith('/') || base === '' ? dir : `${base}/${dir}`
+      }
+      i += 1
+      continue
+    }
+    const isScript = /\.(sh|bash|zsh|command)$/.test(w) || /^\.{1,2}\//.test(w)
+    if (!isScript || /(^|\/)blender(\.exe)?$/i.test(w)) continue
+    found.push(base !== '' && !w.startsWith('/') ? `${base}/${w}` : w)
+  }
+
+  return found
 }
 
 /** A log file the command already writes Blender's output to, if any. */

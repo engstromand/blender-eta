@@ -81,7 +81,10 @@ test('estimates from EEVEE sample counts', async () => {
 test('notices Blender by any case or path, and in scripts', async () => {
   expect(isBlenderWork('/Applications/Blender.app/Contents/MacOS/Blender -b x.blend -a')).toBe(true)
   expect(isBlenderWork('Blender --background x.blend --python bake.py')).toBe(true)
-  expect(scriptPaths('cd /x && ./bake.sh --rooms all 2>&1 | grep BAKED')).toEqual(['./bake.sh'])
+  expect(scriptPaths('./bake.sh --rooms all 2>&1 | grep BAKED')).toEqual(['./bake.sh'])
+  // a script is found in the folder an earlier `cd` moved to
+  expect(scriptPaths('cd /x/bake && ./bake.sh 2>&1 | grep BAKED')).toEqual(['/x/bake/./bake.sh'])
+  expect(scriptPaths('cd /x && cd tools && bash bake.sh')).toEqual(['/x/tools/bake.sh'])
   expect(scriptPaths('bash tools/bake.sh; ls')).toEqual(['tools/bake.sh'])
   expect(mentionsBlender('BL="/Applications/Blender.app/Contents/MacOS/Blender"\n"$BL" -b')).toBe(true)
   expect(mentionsBlender('echo hello\nls -la\n')).toBe(false)
