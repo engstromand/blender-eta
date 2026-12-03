@@ -1,6 +1,6 @@
 {
   "name": "blender-eta",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Live estimated time left for Blender jobs Claude starts (blender CLI renders and Blender MCP calls)",
   "types": "./types/index.d.ts",
   "userConfig": {

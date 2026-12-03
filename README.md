@@ -5,7 +5,7 @@ Shows a live estimate of the time left whenever Claude Code sends work to Blende
 ## What it watches
 
 - **Blender CLI** (`blender -b scene.blend -s 1 -e 250 -a`, `-f 1,5,10..20`, `--python …`): the Bash command is wrapped so Blender's output is also written to `/tmp/claude-blender-eta/<call>.log`. The exit code and the output Claude reads stay the same. If the command already writes to a log (`> render.log`, `| tee render.log`), that file is read instead. The plugin deletes its own log when the job ends; a log the command writes itself is never deleted. The log is read once a second, and the plugin parses Blender's own `Fra:… | Time:… | Remaining:… | Sample n/N` lines (Cycles), `Rendering n / N samples` (EEVEE) and the per-frame `Time: … (Saving …)` lines.
-- **Scripts that run Blender** (`./bake.sh`, `bash render.sh`): when a command runs a script, the plugin reads the script, and follows it if it calls Blender by name or path (any case, e.g. `/Applications/Blender.app/Contents/MacOS/Blender`). The whole command's output is logged, and its exit status is noted, so a background run is seen to end.
+- **Scripts that run Blender** (`./bake.sh`, `bash render.sh`): when a command runs a script, the plugin reads the script (also after a `cd` into `~/…` or `$HOME/…`), and follows it if it calls Blender by name or path (any case, e.g. `/Applications/Blender.app/Contents/MacOS/Blender`). The whole command's output is logged, and its exit status is noted, so a background run is seen to end.
 - **Bakes and other steps Blender reports no progress for**: have the script add a line to the plugin's log after each step. The plugin passes the log's path in `BLENDER_ETA_LOG`:
 
   ```bash

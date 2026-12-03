@@ -86,6 +86,13 @@ test('notices Blender by any case or path, and in scripts', async () => {
   expect(scriptPaths('cd /x/bake && ./bake.sh 2>&1 | grep BAKED')).toEqual(['/x/bake/./bake.sh'])
   expect(scriptPaths('cd /x && cd tools && bash bake.sh')).toEqual(['/x/tools/bake.sh'])
   expect(scriptPaths('bash tools/bake.sh; ls')).toEqual(['tools/bake.sh'])
+  // a `cd` into `~` or `$HOME` is followed once the home folder is known
+  expect(scriptPaths('cd ~/Downloads/fort/build && ./bake.sh 2>&1 | grep BAKED', '/Users/me')).toEqual([
+    '/Users/me/Downloads/fort/build/./bake.sh',
+  ])
+  expect(scriptPaths('cd "$HOME/fort" && bash bake.sh', '/Users/me')).toEqual(['/Users/me/fort/bake.sh'])
+  expect(scriptPaths('~/fort/bake.sh', '/Users/me')).toEqual(['/Users/me/fort/bake.sh'])
+  expect(scriptPaths('cd ~/fort && ./bake.sh')).toEqual(['./bake.sh'])
   expect(mentionsBlender('BL="/Applications/Blender.app/Contents/MacOS/Blender"\n"$BL" -b')).toBe(true)
   expect(mentionsBlender('echo hello\nls -la\n')).toBe(false)
 })
@@ -119,6 +126,7 @@ test('rewrites a Blender command to tee its log, and leaves others', async ($, o
     value: e.path.endsWith('bake.sh') ? 'B=/Applications/Blender.app/Contents/MacOS/Blender\n"$B" -b -P bake.py\n' : 'echo hi\n',
   }))
   on('ui.toast', () => ({ value: undefined }))
+  on('env.get', () => ({ value: '/Users/me' }))
   const removed: string[] = []
   on('fs.remove', (_, e) => {
     removed.push(e.path)
@@ -146,8 +154,10 @@ test('rewrites a Blender command to tee its log, and leaves others', async ($, o
   // a script that calls Blender is read, and wrapped whole with its exit noted
   await $.tool.call({ tool: 'Bash', command: './bake.sh 2>&1 | grep BAKED' })
   await $.tool.call({ tool: 'Bash', command: './other.sh' })
+  await $.tool.call({ tool: 'Bash', command: 'cd ~/fort/build && ./bake.sh 2>&1 | grep BAKED' })
   expect(seen[4]).toContain('( ./bake.sh 2>&1 | grep BAKED\n) 2>&1 | tee -a /tmp/claude-blender-eta/')
   expect(seen[4]).toContain('export BLENDER_ETA_LOG=/tmp/claude-blender-eta/')
   expect(seen[4]).toContain('echo "BLENDER_ETA_EXIT $BLENDER_ETA_RC" >>')
   expect(seen[5]).toBe('./other.sh')
+  expect(seen[6]).toContain('export BLENDER_ETA_LOG=')
 })

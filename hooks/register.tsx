@@ -36,7 +36,13 @@ function staleAfter(job: BlenderJob): number {
 
 /** Whether a script the command runs calls Blender; read from its first 64 KiB. */
 async function runsBlenderScript($: EngineInterface, command: string): Promise<boolean> {
-  for (const path of scriptPaths(command)) {
+  let home: string | null = null
+  try {
+    home = (await $.env.get('HOME')) ?? null
+  } catch {
+    // no home folder known: `~` paths are skipped
+  }
+  for (const path of scriptPaths(command, home)) {
     try {
       const text = await $.fs.read(path, { offset: 0, length: 65536 })
       if (typeof text === 'string' && mentionsBlender(text)) return true

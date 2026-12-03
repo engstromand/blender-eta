@@ -18,14 +18,17 @@ export function mentionsBlender(text: string): boolean {
  * The script files a command runs (`./bake.sh`, `bash bake.sh`), up to 3,
  * each taken from the folder a `cd` earlier in the command moved to.
  */
-export function scriptPaths(command: string): string[] {
+export function scriptPaths(command: string, home: string | null = null): string[] {
+  // `~/x`, `$HOME/x` and `${HOME}/x` name the home folder, when it is known
+  const expand = (w: string) =>
+    home ? w.replace(/^(~|\$HOME|\$\{HOME\})(?=\/|$)/, home.replace(/\/+$/, '')) : w
   const words = shellWords(command)
   const found: string[] = []
   let base = ''
   for (let i = 0; i < words.length && found.length < 3; i += 1) {
-    const w = words[i] ?? ''
+    const w = expand(words[i] ?? '')
     if (w === 'cd' && i + 1 < words.length) {
-      const dir = (words[i + 1] ?? '').replace(/\/+$/, '')
+      const dir = expand(words[i + 1] ?? '').replace(/\/+$/, '')
       if (!/^[;&|]/.test(dir) && !dir.includes('$') && !dir.startsWith('~')) {
         base = dir.startsWith('/') || base === '' ? dir : `${base}/${dir}`
       }
